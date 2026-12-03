@@ -253,10 +253,15 @@ type Cursor struct {
 
 func (s Store) List(ctx context.Context, userID int64, archived *bool, cursor Cursor, limit int) ([]Event, error) {
 	rows, err := s.DB.Query(ctx, `
-		SELECT `+eventFields+` FROM santa_events e
+		WITH visible AS (
+			SELECT id FROM santa_events WHERE organizer_id = $1
+			UNION
+			SELECT event_id FROM santa_applications WHERE user_id = $1
+		)
+		SELECT `+eventFields+` FROM visible v
+		JOIN santa_events e ON e.id = v.id
 		LEFT JOIN santa_applications a ON a.event_id = e.id AND a.user_id = $1
-		WHERE (e.organizer_id = $1 OR a.user_id IS NOT NULL)
-		  AND ($2::boolean IS NULL OR (statement_timestamp() >= e.close_at) = $2)
+		WHERE ($2::boolean IS NULL OR (statement_timestamp() >= e.close_at) = $2)
 		  AND ($3::bigint = 0 OR (statement_timestamp() >= e.close_at, e.exchange_date, e.id) > ($4, $5::text::date, $3))
 		ORDER BY statement_timestamp() >= e.close_at, e.exchange_date, e.id
 		LIMIT $6
