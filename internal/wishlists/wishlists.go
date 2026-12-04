@@ -209,11 +209,12 @@ func (s Store) withOwnedListLocked(ctx context.Context, ownerID, id int64, fn fu
 	return s.withLocked(ctx, "id = $1 AND owner_id = $2", []any{id, ownerID}, fn)
 }
 
-// All writes that depend on an existing list's lifecycle serialize on its row.
+// Lifecycle and owner writes take the exclusive list lock. Bookings share the
+// list lock with other bookings and serialize on the selected gift.
 // The predicate comes from the caller's SQL, and request values are parameters.
 func (s Store) withLocked(ctx context.Context, predicate string, args []any, fn func(pgx.Tx, list, time.Time) error) error {
 	return s.writeTx(ctx, func(tx pgx.Tx) error {
-		l, err := lockList(ctx, tx, predicate, args...)
+		l, err := lockList(ctx, tx, predicate, "FOR UPDATE", args...)
 		if err != nil {
 			return err
 		}
@@ -226,9 +227,9 @@ func (s Store) withLocked(ctx context.Context, predicate string, args []any, fn 
 	})
 }
 
-func lockList(ctx context.Context, tx pgx.Tx, predicate string, args ...any) (list, error) {
+func lockList(ctx context.Context, tx pgx.Tx, predicate, lock string, args ...any) (list, error) {
 	var l list
-	err := l.scan(tx.QueryRow(ctx, `SELECT `+listColumns+` FROM wishlists WHERE `+predicate+` FOR UPDATE`, args...))
+	err := l.scan(tx.QueryRow(ctx, `SELECT `+listColumns+` FROM wishlists WHERE `+predicate+" "+lock, args...))
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = errNotFound
 	}

@@ -481,7 +481,8 @@ func TestPostgresDeadlineIsCheckedAfterWaiting(t *testing.T) {
 	responses := make(chan *httptest.ResponseRecorder, 2)
 	go func() { responses <- f.call("DELETE", booking(list, gifts[0]), friend, "") }()
 	go func() { responses <- f.call("POST", booking(list, gifts[1]), friend, "") }()
-	f.waitForLocks(t, "", "WHERE share_token = $1 FOR UPDATE", 2)
+	f.waitForLocks(t, "", "WHERE share_token = $1 FOR UPDATE", 1)
+	f.waitForLocks(t, "", "WHERE share_token = $1 FOR SHARE", 1)
 	f.waitUntil(t, closeAt)
 	must(t, tx.Commit(f.ctx))
 	for range 2 {
@@ -515,7 +516,7 @@ func TestPostgresHideAndReserveSerialize(t *testing.T) {
 				go hideGift()
 				f.waitForLocks(t, "advisory", "", 1)
 				go reserveGift()
-				f.waitForLocks(t, "", "WHERE share_token = $1 FOR UPDATE", 1)
+				f.waitForLocks(t, "", "WHERE share_token = $1 FOR SHARE", 1)
 			} else {
 				go reserveGift()
 				f.waitForLocks(t, "advisory", "", 1)

@@ -67,22 +67,35 @@ export function useResource<T>(load: (signal: AbortSignal) => Promise<T>) {
   const [value, setValue] = useState<T>()
   const [error, setError] = useState('')
   const [revision, setRevision] = useState(0)
+  const loading = useRef(false)
   useEffect(() => {
     const controller = new AbortController()
+    loading.current = true
     load(controller.signal).then(
       (data) => {
         if (controller.signal.aborted) return
+        loading.current = false
         setValue(data)
         setError('')
       },
       (error: unknown) => {
-        if (!controller.signal.aborted) setError(errorMessage(error))
+        if (controller.signal.aborted) return
+        loading.current = false
+        setError(errorMessage(error))
       },
     )
     return () => controller.abort()
   }, [load, revision])
   const refresh = useCallback(() => setRevision((n) => n + 1), [])
-  return { value, error, refresh }
+  function updateLoaded(update: (current: T) => T) {
+    // An in-flight GET may have read the state before the mutation committed.
+    if (loading.current) {
+      refresh()
+      return
+    }
+    setValue((current) => current === undefined ? current : update(current))
+  }
+  return { value, error, refresh, updateLoaded }
 }
 
 export function usePagedResource<T>(path: string) {
@@ -94,11 +107,13 @@ export function usePagedResource<T>(path: string) {
     cursor, path,
     ...await requestPage<T>(path, cursor, signal),
   }), [path, cursor])
-  const { value, error, refresh } = useResource(load)
+  const { value, error, refresh, updateLoaded } = useResource(load)
   const page = value?.path === path && value.cursor === cursor ? value : undefined
   const next = page?.next
   return {
     value: page?.data,
+    updateData: (update: (current: T) => T) =>
+      updateLoaded((current) => ({ ...current, data: update(current.data) })),
     error,
     refresh,
     first: () => setCursors(['']),
@@ -130,13 +145,13 @@ export function useAction(refresh?: () => void) {
   const [error, setError] = useState('')
   return {
     busy, error,
-    run: async (action: () => Promise<unknown>) => {
+    run: async (action: () => Promise<unknown>, onSuccess = refresh) => {
       if (busy) return
       setBusy(true)
       setError('')
       try {
         await action()
-        refresh?.()
+        onSuccess?.()
       } catch (error) {
         setError(errorMessage(error))
         if (error instanceof APIError && (error.status === 409 || error.status === 404)) refresh?.()

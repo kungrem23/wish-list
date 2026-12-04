@@ -199,7 +199,7 @@ func (l list) requireBooking(userID int64, now time.Time) error {
 
 func (s Store) Reserve(ctx context.Context, userID int64, token string, giftID int64) error {
 	return s.writeTx(ctx, func(tx pgx.Tx) error {
-		l, err := lockList(ctx, tx, "share_token = $1", token)
+		l, err := lockList(ctx, tx, "share_token = $1", "FOR SHARE", token)
 		if err != nil {
 			return err
 		}
@@ -209,7 +209,7 @@ func (s Store) Reserve(ctx context.Context, userID int64, token string, giftID i
 
 // ReserveFromEvent uses the caller's transaction, which holds the current assignment in place.
 func ReserveFromEvent(ctx context.Context, tx pgx.Tx, userID, listID, giftID int64, eventClose time.Time) error {
-	l, err := lockList(ctx, tx, "id = $1", listID)
+	l, err := lockList(ctx, tx, "id = $1", "FOR SHARE", listID)
 	if err != nil {
 		return err
 	}
@@ -223,6 +223,12 @@ func reserveGift(ctx context.Context, tx pgx.Tx, l list, userID, giftID int64, e
 	if err := tx.QueryRow(ctx, "SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE", userID).Scan(&id); err != nil {
 		return err
 	}
+	// Check the deadline after waiting for the gift as well as the giver.
+	var active bool
+	err := tx.QueryRow(ctx, `SELECT active FROM gifts WHERE wishlist_id = $1 AND id = $2 FOR NO KEY UPDATE`, l.ID, giftID).Scan(&active)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
 	now, err := dbTime(ctx, tx)
 	if err != nil {
 		return err
@@ -234,13 +240,8 @@ func reserveGift(ctx context.Context, tx pgx.Tx, l list, userID, giftID int64, e
 	if err := l.requireBooking(userID, now); err != nil {
 		return err
 	}
-	var active bool
-	err = tx.QueryRow(ctx, `SELECT active FROM gifts WHERE wishlist_id = $1 AND id = $2`, l.ID, giftID).Scan(&active)
-	if err == pgx.ErrNoRows || (err == nil && !active) {
+	if !active {
 		return errUnavailable
-	}
-	if err != nil {
-		return err
 	}
 	tag, err := tx.Exec(ctx, `
 		INSERT INTO reservations (gift_id, user_id, via_santa) VALUES ($1, $2, $3)
@@ -259,7 +260,7 @@ func (s Store) Cancel(ctx context.Context, userID int64, token string, giftID in
 }
 
 func CancelFromEvent(ctx context.Context, tx pgx.Tx, userID, listID, giftID int64, eventClose time.Time) error {
-	l, err := lockList(ctx, tx, "id = $1", listID)
+	l, err := lockList(ctx, tx, "id = $1", "FOR UPDATE", listID)
 	if err != nil {
 		return err
 	}

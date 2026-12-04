@@ -98,7 +98,13 @@ export function WishlistPage({ path }: { path: string }) {
               onClick={() => setDialog(gift)}><Icon name="more" /></button>}
             booking={canBook ? {
               busy: action.busy,
-              reserve: () => void action.run(() => request(bookingPath, { method: 'POST' })),
+              reserve: () => void action.run(
+                () => request(bookingPath, { method: 'POST' }),
+                () => page.updateData((current) => ({
+                  ...current,
+                  gifts: current.gifts.map((item) => item.id === gift.id ? { ...item, reservation: 'mine' } : item),
+                })),
+              ),
               cancel: () => void action.run(() => request(bookingPath, { method: 'DELETE' })),
             } : undefined}
             outcome={outcomes && <div className={`outcome ${gift.gifted ? 'success' : 'neutral'}`}>

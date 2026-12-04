@@ -129,7 +129,7 @@ func TestPostgresManualArchiveSerializesWithBooking(t *testing.T) {
 			status(t, f.call("POST", base+"/gifts", owner, `{"title":"Gift"}`), 204)
 			gift := decode[wishlists.View](t, status(t, f.call("GET", base, owner, ""), 200)).Gifts[0]
 			table, operation := "gifts", "UPDATE"
-			waitQuery := "WHERE share_token = $1 FOR UPDATE"
+			waitQuery := "WHERE share_token = $1 FOR SHARE"
 			if reserveFirst {
 				table, operation = "reservations", "INSERT"
 				waitQuery = "WHERE id = $1 AND owner_id = $2 FOR UPDATE"
