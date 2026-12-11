@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -40,29 +41,35 @@ func (s Store) ArchiveDue(ctx context.Context) (int, error) {
 		if err != nil {
 			return count, errors.Join(archiveFailures(failed, firstFailure), err)
 		}
-		for _, item := range batch {
-			archived := false
-			err := s.withLocked(ctx, "id = $1", []any{item.ID}, func(tx pgx.Tx, l list, now time.Time) error {
-				if l.ArchivedAt != nil || l.CloseAt == nil || now.Before(*l.CloseAt) {
-					return nil
+		// A separate transaction per list keeps concurrent bookings and failed
+		// archives isolated. Collect results in candidate order after all commits.
+		const archiveWorkers = 2
+		type outcome struct {
+			archived bool
+			err      error
+		}
+		results := make([]outcome, len(batch))
+		var workers sync.WaitGroup
+		for worker := range min(archiveWorkers, len(batch)) {
+			workers.Go(func() {
+				for i := worker; i < len(batch) && ctx.Err() == nil; i += archiveWorkers {
+					results[i].archived, results[i].err = s.archiveIfDue(ctx, batch[i].ID)
 				}
-				if err := archive(ctx, tx, l.ID); err != nil {
-					return err
-				}
-				archived = true
-				return nil
 			})
-			if err != nil {
+		}
+		workers.Wait()
+		for i, result := range results {
+			if result.err != nil {
 				failed++
 				if firstFailure == nil {
-					firstFailure = fmt.Errorf("archive wishlist %d: %w", item.ID, err)
+					firstFailure = fmt.Errorf("archive wishlist %d: %w", batch[i].ID, result.err)
 				}
-				if ctx.Err() != nil {
-					return count, archiveFailures(failed, firstFailure)
-				}
-			} else if archived {
+			} else if result.archived {
 				count++
 			}
+		}
+		if ctx.Err() != nil {
+			return count, errors.Join(archiveFailures(failed, firstFailure), ctx.Err())
 		}
 		if len(batch) < batchSize {
 			return count, archiveFailures(failed, firstFailure)
@@ -70,6 +77,21 @@ func (s Store) ArchiveDue(ctx context.Context) (int, error) {
 		last := batch[len(batch)-1]
 		after, afterID = &last.CloseAt, last.ID
 	}
+}
+
+func (s Store) archiveIfDue(ctx context.Context, id int64) (bool, error) {
+	archived := false
+	err := s.withLocked(ctx, "id = $1", []any{id}, func(tx pgx.Tx, l list, now time.Time) error {
+		if l.ArchivedAt != nil || l.CloseAt == nil || now.Before(*l.CloseAt) {
+			return nil
+		}
+		if err := archive(ctx, tx, l.ID); err != nil {
+			return err
+		}
+		archived = true
+		return nil
+	})
+	return archived && err == nil, err
 }
 
 func (s Store) Archive(ctx context.Context, ownerID, id int64) error {

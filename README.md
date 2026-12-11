@@ -134,6 +134,34 @@ docker compose up -d --build --wait
 
 Вход и регистрация совместно допускают до 30 попыток в минуту с одного IPv4-адреса или IPv6-подсети /64 и до 5 на один email. API ограничивает число параллельных операций входа и регистрации. При превышении лимита API возвращает `429`, при перегрузке — `503`. В обоих случаях `Retry-After` указывает время ожидания в секундах. Счётчики действуют в пределах одного процесса API. При регистрации проверяются 1 000 распространённых паролей из словаря Dropbox zxcvbn v4.4.2.
 
+## Метрики RED и USE
+
+Go API отдаёт метрики на `GET /metrics`. В Compose Nginx проксирует этот путь на внутреннем порту 9101. Для общего Prometheus в Docker подключите его контейнер к сети `CADDY_NETWORK`, где у Nginx есть сетевой псевдоним `wishlist-web`. Добавьте в список `scrape_configs` общего Prometheus задание:
+
+```yaml
+- job_name: wishlist-api
+  static_configs:
+    - targets: ["wishlist-web:9101"]
+```
+
+После перезагрузки конфигурации проверьте `up{job="wishlist-api"}` в Prometheus. Значение `1` означает успешный опрос. При запуске API напрямую на той же машине, что и Prometheus, используйте адрес Go API (по умолчанию `127.0.0.1:8080`).
+
+Примеры запросов PromQL для этого сервиса:
+
+| Показатель | Запрос |
+| --- | --- |
+| Запросы в секунду по маршруту | `sum by (route) (rate(http_server_requests_total{job="wishlist-api"}[5m]))` |
+| Доля ответов 5xx среди запросов | `(sum(rate(http_server_requests_total{job="wishlist-api",status_code=~"5.."}[5m])) or vector(0)) / sum(rate(http_server_requests_total{job="wishlist-api"}[5m]))` |
+| p95 времени обработки по маршруту в секундах | `histogram_quantile(0.95, sum by (route, le) (rate(http_server_request_duration_seconds_bucket{job="wishlist-api"}[5m])))` |
+| Занятость пула PostgreSQL | `wishlist_db_pool_acquired_connections{job="wishlist-api"} / wishlist_db_pool_max_connections{job="wishlist-api"}` |
+| Среднее ожидание среди успешных получений соединения, потребовавших ожидания | `rate(wishlist_db_pool_wait_seconds_total{job="wishlist-api"}[5m]) / rate(wishlist_db_pool_waits_total{job="wishlist-api"}[5m])` |
+| Отменённые запросы соединения, включая истечение срока ожидания | `increase(wishlist_db_pool_canceled_acquires_total{job="wishlist-api"}[5m])` |
+| Занятые слоты загрузки в долях от ёмкости | `wishlist_photo_upload_slots_used{job="wishlist-api"} / wishlist_photo_upload_slots_capacity{job="wishlist-api"}` |
+| Отказы из-за занятости всех слотов (503) | `increase(wishlist_photo_upload_slot_rejections_total{job="wishlist-api"}[5m])` |
+| Ошибки записи фото в S3 | `increase(wishlist_photo_upload_write_errors_total{job="wishlist-api"}[5m])` |
+
+В метке `route` используется шаблон маршрута. Ответы без выбранного маршрута, включая отклонённые до маршрутизации, получают метку `unmatched`. Для лимитов частоты запросов используйте фильтр `status_code="429"`.
+
 ## Архивация
 
 Из корня репозитория с тем же `DATABASE_URL` запустите один проход вручную. Передайте те же переменные `S3_*`, чтобы проход также удалял из хранилища файлы, которые больше не привязаны ни к подарку, ни к профилю, ни к списку, и файлы от неудавшихся загрузок.

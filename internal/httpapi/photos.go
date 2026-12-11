@@ -67,6 +67,7 @@ func (a *api) beginPhotoUpload(w http.ResponseWriter, r *http.Request, userID in
 	case a.uploadSlots <- struct{}{}:
 		return func() { <-a.uploadSlots }, nil
 	default:
+		a.metrics.slotRejections.Inc()
 		setRetryAfter(w, time.Second)
 		return nil, problem.New(http.StatusServiceUnavailable, "Загрузка фотографий временно занята")
 	}
@@ -170,7 +171,11 @@ func (a api) uploadPhoto(ctx context.Context, id, contentType string, header *mu
 		return err
 	}
 	defer file.Close()
-	return a.photos.Put(ctx, id, contentType, header.Size, file)
+	err = a.photos.Put(ctx, id, contentType, header.Size, file)
+	if err != nil {
+		a.metrics.photoWriteErrors.Inc()
+	}
+	return err
 }
 
 func (a api) giftPhoto(w http.ResponseWriter, r *http.Request, userID int64) error {

@@ -34,6 +34,7 @@ type api struct {
 	uploadLimits  *authAttemptLimit
 	uploadSlots   chan struct{}
 	secureCookies bool
+	metrics       *apiMetrics
 }
 
 type endpoint func(http.ResponseWriter, *http.Request) error
@@ -54,6 +55,7 @@ func HandlerWithPhotos(db *pgxpool.Pool, secureCookies bool, trustedProxy netip.
 		uploadLimits: &authAttemptLimit{attempts: 10, keys: make(map[string]authAttempts)},
 		uploadSlots:  make(chan struct{}, 4),
 	}
+	a.metrics = newAPIMetrics(db, a.uploadSlots)
 	mux := http.NewServeMux()
 	mux.Handle("POST /api/v1/register", respond(a.authLimits.byIP(a.register)))
 	mux.Handle("POST /api/v1/login", respond(a.authLimits.byIP(a.login)))
@@ -95,10 +97,15 @@ func HandlerWithPhotos(db *pgxpool.Pool, secureCookies bool, trustedProxy netip.
 	protection.SetDenyHandler(respond(func(http.ResponseWriter, *http.Request) error {
 		return problem.New(http.StatusForbidden, "Запрос с другого сайта отклонён")
 	}))
-	protected := protection.Handler(mux)
+	protected := a.metrics.observe(protection.Handler(mux))
+	scrape := a.metrics.handler()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if r.Method == http.MethodGet && r.URL.Path == "/metrics" {
+			scrape.ServeHTTP(w, r)
+			return
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 		defer cancel()
 		protected.ServeHTTP(w, r.WithContext(ctx))
