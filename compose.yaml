@@ -1,3 +1,8 @@
+networks:
+  proxy:
+    external: true
+    name: proxy
+
 x-backend-environment: &backend-environment
   DATABASE_URL: postgresql://wishlist_app@db:5432/wishlist?sslmode=disable
   PGPASSWORD: ${WISHLIST_DB_PASSWORD:-wishlist-local-app}
