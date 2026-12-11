@@ -31,18 +31,17 @@ docker compose up -d --build --wait
 
 ## Запуск за Caddy в Docker
 
-Все настройки находятся в `compose.yaml`. Веб-контейнер подключается к существующей сети Caddy под именем `wishlist-web` и принимает запросы на внутреннем порту `80`. Порт веб-интерфейса на сервере не публикуется, поэтому занятый другим приложением порт `8080` не мешает запуску. Dockerfile менять не требуется.
+Все настройки находятся в `compose.yaml`. Веб-контейнер подключается к существующей сети `proxy` под именем `wishlist-web` и принимает запросы на внутреннем порту `80`. Порт веб-интерфейса на сервере не публикуется, поэтому занятый другим приложением порт `8080` не мешает запуску. Dockerfile менять не требуется.
 
-1. Узнайте сети и IP существующего контейнера Caddy:
+1. Убедитесь, что контейнер Caddy подключён к сети `proxy` в своём Compose, и узнайте его IP в этой сети. Подставьте имя своего контейнера вместо `quizgo-2-caddy-1`.
 
    ```sh
-   docker inspect quizgo-2-caddy-1 --format '{{range $name, $network := .NetworkSettings.Networks}}{{println $name $network.IPAddress}}{{end}}'
+   docker inspect quizgo-2-caddy-1 --format '{{with index .NetworkSettings.Networks "proxy"}}{{.IPAddress}}{{end}}'
    ```
 
-2. В `.env` в корне вишлиста добавьте следующие строки. Замените пример имени сети и IP на значения из одной строки вывода команды выше:
+2. В `.env` в корне вишлиста укажите полученный IP. Пример значения приведён ниже.
 
    ```dotenv
-   CADDY_NETWORK=quizgo-2_default
    CADDY_PROXY_IP=172.20.0.2
    ```
 
@@ -136,7 +135,7 @@ docker compose up -d --build --wait
 
 ## Метрики RED и USE
 
-Go API отдаёт метрики на `GET /metrics`. В Compose Nginx проксирует этот путь на внутреннем порту 9101. Для общего Prometheus в Docker подключите его контейнер к сети `CADDY_NETWORK`, где у Nginx есть сетевой псевдоним `wishlist-web`. Добавьте в список `scrape_configs` общего Prometheus задание:
+Go API отдаёт метрики на `GET /metrics`. В Compose Nginx проксирует этот путь на внутреннем порту 9101. Для общего Prometheus в Docker подключите его контейнер к сети `proxy`, где у Nginx есть сетевой псевдоним `wishlist-web`. Добавьте в список `scrape_configs` общего Prometheus задание:
 
 ```yaml
 - job_name: wishlist-api

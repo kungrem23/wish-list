@@ -1,3 +1,8 @@
+networks:
+  proxy:
+    external: true
+    name: proxy
+
 x-backend-environment: &backend-environment
   DATABASE_URL: postgresql://wishlist_app@db:5432/wishlist?sslmode=disable
   PGPASSWORD: ${WISHLIST_DB_PASSWORD:-wishlist-local-app}
@@ -97,10 +102,10 @@ services:
   web:
     build: ./frontend
     environment:
-      NGINX_TRUSTED_PROXY: ${CADDY_PROXY_IP:?Set CADDY_PROXY_IP to the Caddy container IP on CADDY_NETWORK}
+      NGINX_TRUSTED_PROXY: ${CADDY_PROXY_IP:?Set CADDY_PROXY_IP to the Caddy container IP on the proxy network}
     networks:
       default:
-      caddy:
+      proxy:
         aliases:
           - wishlist-web
     healthcheck:
@@ -109,11 +114,6 @@ services:
       timeout: 3s
       retries: 15
     restart: unless-stopped
-
-networks:
-  caddy:
-    external: true
-    name: ${CADDY_NETWORK:?Set CADDY_NETWORK to an existing network of the Caddy container}
 
 volumes:
   postgres-data:
