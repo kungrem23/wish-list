@@ -115,11 +115,6 @@ services:
       retries: 15
     restart: unless-stopped
 
-networks:
-  caddy:
-    external: true
-    name: ${CADDY_NETWORK:?Set CADDY_NETWORK to an existing network of the Caddy container}
-
 volumes:
   postgres-data:
   s3-data:
