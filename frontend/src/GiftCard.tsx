@@ -1,3 +1,4 @@
+import { previewURL } from './api'
 import { useState } from 'react'
 import type { ReactNode } from 'react'
 import type { Gift } from './api'
@@ -65,7 +66,7 @@ export function GiftImages({ gift, view, gallery = false, className = 'gift-art'
   const photo = photos[current]
   return <div className={className}>
     {photo && photo.url !== failedPhoto
-      ? <img key={photo.id} className="gift-photo" src={photo.url} alt={gallery ? `Фото ${current + 1} подарка «${gift.title}»` : ''}
+      ? <img key={photo.id} className="gift-photo" src={gallery ? photo.url : previewURL(photo.url)} alt={gallery ? `Фото ${current + 1} подарка «${gift.title}»` : ''}
           loading={gallery ? 'eager' : 'lazy'} onError={() => setFailedPhoto(photo.url)} />
       : <GiftArt title={gift.title} view={view} />}
     {gallery && photos.length > 1 && <div className="photo-controls">

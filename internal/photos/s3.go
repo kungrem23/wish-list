@@ -83,6 +83,15 @@ func (s *Store) Get(ctx context.Context, id string) (Object, error) {
 func (s *Store) Delete(ctx context.Context, id string) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	if HasPreview(id) {
+		if err := s.deleteKey(ctx, PreviewKey(id)); err != nil {
+			return err
+		}
+	}
+	return s.deleteKey(ctx, id)
+}
+
+func (s *Store) deleteKey(ctx context.Context, id string) error {
 	_, err := s.client.DeleteObject(ctx, &s3.DeleteObjectInput{
 		Bucket: aws.String(s.bucket), Key: aws.String(objectPrefix + id),
 	})

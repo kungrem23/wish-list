@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { Card, Details, Gift, GiftSort, Phase, Priority } from './api'
-import { APIError, errorMessage, requestPage } from './api'
+import { APIError, errorMessage, previewURL, requestPage } from './api'
 import { DateField } from './DateField'
 import { Icon } from './visuals'
 
@@ -288,7 +288,7 @@ export function CardForm({ initial, submit, busy, uploadsEnabled }: {
       <legend>Фотографии</legend>
       {photos.length > 0 && <div className="photo-previews">
         {photos.map((photo, index) => <label key={photo.id} className="photo-preview">
-          <img src={photo.url} alt={`Фото ${index + 1}`} />
+          <img src={previewURL(photo.url)} alt={`Фото ${index + 1}`} />
           <span><input type="checkbox" name="remove_photo" value={photo.id} aria-label={`Удалить фото ${index + 1}`} />Удалить</span>
         </label>)}
       </div>}

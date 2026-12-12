@@ -1,3 +1,4 @@
+import { previewURL } from './api'
 import { useState } from 'react'
 
 const icons = {
@@ -32,7 +33,7 @@ export function Illustration({ name, eager = false }: { name: IllustrationName; 
 
 export function OccasionArt({ title, url }: { title: string; url?: string | null }) {
   const [failed, setFailed] = useState('')
-  if (url && url !== failed) return <img className="list-cover" src={url} alt="" loading="lazy" onError={() => setFailed(url)} />
+  if (url && url !== failed) return <img className="list-cover" src={previewURL(url)} alt="" loading="lazy" onError={() => setFailed(url)} />
   const name = /новый год|новогод|рождеств|christmas|new year/iu.test(title) ? 'ornament'
     : /новосель|housewarming/iu.test(title) ? 'house' : 'gift-occasion'
   return <Illustration name={name} />
@@ -54,6 +55,6 @@ export function GiftArt({ title, view = 'owner' }: { title: string; view?: 'owne
 export function Avatar({ name, url }: { name: string; url?: string | null }) {
   const [failed, setFailed] = useState('')
   return <span className="avatar" aria-hidden="true">
-    {url && url !== failed ? <img src={url} alt="" onError={() => setFailed(url)} /> : Array.from(name.trim())[0]?.toLocaleUpperCase('ru')}
+    {url && url !== failed ? <img src={previewURL(url)} alt="" onError={() => setFailed(url)} /> : Array.from(name.trim())[0]?.toLocaleUpperCase('ru')}
   </span>
 }

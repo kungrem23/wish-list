@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -51,6 +52,7 @@ func activityPhotoReferences(giftID int64, ids []string) []photoReference {
 }
 
 func validPhotoID(id string) bool {
+	id = strings.TrimPrefix(id, photos.PreviewPrefix)
 	data, err := base64.RawURLEncoding.Strict().DecodeString(id)
 	return err == nil && len(id) == 43 && len(data) == 32
 }
@@ -112,19 +114,19 @@ func (a *api) saveGiftWithPhotos(w http.ResponseWriter, r *http.Request, userID,
 		if a.photos == nil {
 			return errPhotoUnavailable
 		}
-		contentTypes := make([]string, 0, len(files))
+		prepared := make([]preparedPhoto, 0, len(files))
 		for _, file := range files {
-			contentType, err := photoContentType(file)
+			photo, err := preparePhoto(r.Context(), file, 640)
 			if err != nil {
 				return err
 			}
-			contentTypes = append(contentTypes, contentType)
-			changes.Add = append(changes.Add, platform.Token())
+			prepared = append(prepared, photo)
+			changes.Add = append(changes.Add, photo.ID)
 		}
 		changes.Upload = func(ctx context.Context, tx pgx.Tx) error {
 			objects := make([]photos.UploadObject, len(files))
-			for i, file := range files {
-				objects[i] = photos.UploadObject{ID: changes.Add[i], Size: file.Size}
+			for i, photo := range prepared {
+				objects[i] = photo.UploadObject
 			}
 			if err := photos.TrackUploads(ctx, a.wishlists.DB, userID, objects); err != nil {
 				return err
@@ -134,8 +136,8 @@ func (a *api) saveGiftWithPhotos(w http.ResponseWriter, r *http.Request, userID,
 			}
 			ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 			defer cancel()
-			for i, file := range files {
-				if err := a.uploadPhoto(ctx, changes.Add[i], contentTypes[i], file); err != nil {
+			for _, photo := range prepared {
+				if err := a.uploadPhoto(ctx, photo); err != nil {
 					slog.Error("upload gift photo", "error", err)
 					return errPhotoUnavailable
 				}
@@ -146,32 +148,57 @@ func (a *api) saveGiftWithPhotos(w http.ResponseWriter, r *http.Request, userID,
 	return a.wishlists.SaveGiftWithPhotos(r.Context(), userID, listID, giftID, card, changes)
 }
 
-func photoContentType(header *multipart.FileHeader) (string, error) {
+type preparedPhoto struct {
+	photos.UploadObject
+	header      *multipart.FileHeader
+	contentType string
+	preview     []byte
+}
+
+func preparePhoto(ctx context.Context, header *multipart.FileHeader, edge int) (preparedPhoto, error) {
+	var p preparedPhoto
 	if header.Size > maxPhotoBytes {
-		return "", errPhotoSize
+		return p, errPhotoSize
 	}
 	file, err := header.Open()
 	if err != nil {
-		return "", err
+		return p, err
 	}
 	defer file.Close()
 	config, format, err := image.DecodeConfig(file)
 	if err != nil || (format != "jpeg" && format != "png" && format != "webp") {
-		return "", errPhotoFormat
+		return p, errPhotoFormat
 	}
 	if config.Width < 1 || config.Height < 1 || config.Width > 8192 || config.Height > 8192 {
-		return "", problem.New(http.StatusBadRequest, "Сторона фотографии не должна превышать 8192 пикселя")
+		return p, problem.New(http.StatusBadRequest, "Сторона фотографии не должна превышать 8192 пикселя")
 	}
-	return "image/" + format, nil
+	preview, err := photos.MakePreview(ctx, file, config, header.Size, edge)
+	if err != nil {
+		if ctx.Err() != nil {
+			return p, ctx.Err()
+		}
+		return p, errPhotoFormat
+	}
+	id := platform.Token()
+	if len(preview) > 0 {
+		id = photos.PreviewPrefix + id
+	}
+	return preparedPhoto{
+		UploadObject: photos.UploadObject{ID: id, Size: header.Size, PreviewBytes: int64(len(preview))},
+		header:       header, contentType: "image/" + format, preview: preview,
+	}, nil
 }
 
-func (a api) uploadPhoto(ctx context.Context, id, contentType string, header *multipart.FileHeader) error {
-	file, err := header.Open()
+func (a api) uploadPhoto(ctx context.Context, p preparedPhoto) error {
+	file, err := p.header.Open()
 	if err != nil {
 		return err
 	}
 	defer file.Close()
-	err = a.photos.Put(ctx, id, contentType, header.Size, file)
+	err = a.photos.Put(ctx, p.ID, p.contentType, p.Size, file)
+	if err == nil && len(p.preview) > 0 {
+		err = a.photos.Put(ctx, photos.PreviewKey(p.ID), "image/jpeg", p.PreviewBytes, bytes.NewReader(p.preview))
+	}
 	if err != nil {
 		a.metrics.photoWriteErrors.Inc()
 	}
@@ -220,6 +247,9 @@ func (a api) activityGiftPhoto(w http.ResponseWriter, r *http.Request, userID in
 func (a api) streamPhoto(w http.ResponseWriter, r *http.Request, photoID string) error {
 	if a.photos == nil {
 		return errPhotoUnavailable
+	}
+	if r.URL.Query().Get("variant") == "preview" && photos.HasPreview(photoID) {
+		photoID = photos.PreviewKey(photoID)
 	}
 	object, err := a.photos.Get(r.Context(), photoID)
 	if errors.Is(err, photos.ErrNotFound) {
@@ -271,13 +301,13 @@ func (a *api) uploadAvatar(w http.ResponseWriter, r *http.Request, userID int64,
 		return problem.New(http.StatusBadRequest, "Выберите одну аватарку")
 	}
 	file := files[0]
-	contentType, err := photoContentType(file)
+	photo, err := preparePhoto(r.Context(), file, 320)
 	if err != nil {
 		return err
 	}
-	id := platform.Token()
+	id := photo.ID
 	return attach(id, func(ctx context.Context, tx pgx.Tx) error {
-		if err := photos.TrackUploads(ctx, a.wishlists.DB, userID, []photos.UploadObject{{ID: id, Size: file.Size}}); err != nil {
+		if err := photos.TrackUploads(ctx, a.wishlists.DB, userID, []photos.UploadObject{photo.UploadObject}); err != nil {
 			return err
 		}
 		if err := photos.LockUploads(ctx, tx, []string{id}); err != nil {
@@ -285,7 +315,7 @@ func (a *api) uploadAvatar(w http.ResponseWriter, r *http.Request, userID int64,
 		}
 		ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
-		if err := a.uploadPhoto(ctx, id, contentType, file); err != nil {
+		if err := a.uploadPhoto(ctx, photo); err != nil {
 			slog.Error("upload avatar", "error", err)
 			return errPhotoUnavailable
 		}

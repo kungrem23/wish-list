@@ -157,3 +157,9 @@ export const reservationPath = (token: string, gift: string) => sharePath(token)
 export const cancelBookingPath = (gift: string) => '/reservations/' + gift
 
 export const userPath = (id: string) => '/users/' + id
+
+export function previewURL(path: string) {
+  const url = new URL(path, window.location.origin)
+  url.searchParams.set('variant', 'preview')
+  return url.pathname + url.search
+}

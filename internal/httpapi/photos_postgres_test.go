@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	"image/png"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -180,6 +182,7 @@ func TestPostgresAvatarReplacementAndPhotoCleanup(t *testing.T) {
 		t.Fatal("profile missing uploaded avatar")
 	}
 	getAvatar(*initial.AvatarURL, owner, 200, first)
+	getAvatar(*initial.AvatarURL+"?variant=preview", owner, 200, first)
 	getAvatar(*initial.AvatarURL, guest, 200, first)
 	getAvatar(*initial.AvatarURL, nil, 401, nil)
 	firstID := (*initial.AvatarURL)[strings.LastIndex(*initial.AvatarURL, "/")+1:]
@@ -390,4 +393,64 @@ func TestPostgresWishlistAvatarsUseWishlistAccessAndCleanup(t *testing.T) {
 		t.Fatalf("old wishlist avatar still exists in S3: %v", err)
 	}
 	checkAvatar(current, owner, 200, second)
+}
+
+func TestPostgresAvatarPreviewLifecycle(t *testing.T) {
+	f, storage := setupPhotos(t)
+	owner := f.register(t, "Preview")
+	img := image.NewRGBA(image.Rect(0, 0, 1000, 600))
+	for y := 0; y < 600; y++ {
+		for x := 0; x < 1000; x++ {
+			img.SetRGBA(x, y, color.RGBA{R: uint8(x * y), G: uint8(x + y), B: uint8(x ^ y), A: 255})
+		}
+	}
+	var original bytes.Buffer
+	must(t, png.Encode(&original, img))
+	result := status(t, uploadTestAvatar(t, f, owner, "/me/avatar", original.Bytes()), 200)
+	path := strings.TrimPrefix(*decode[accounts.Profile](t, result).AvatarURL, "/api/v1")
+	preview := status(t, f.call("GET", path+"?variant=preview", owner, ""), 200)
+	cfg, format, err := image.DecodeConfig(preview.Body)
+	must(t, err)
+	if format != "jpeg" || cfg.Width != 320 || cfg.Height != 192 || preview.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("unexpected preview %s %+v", format, cfg)
+	}
+	id := path[strings.LastIndex(path, "/")+1:]
+	var size, thumb int
+	must(t, f.db.QueryRow(f.ctx, "SELECT size_bytes,preview_bytes FROM gift_photo_objects WHERE id=$1", id).Scan(&size, &thumb))
+	if size != original.Len() || thumb >= size || strconv.Itoa(thumb) != preview.Header().Get("Content-Length") {
+		t.Fatalf("bad sizes %d %d", size, thumb)
+	}
+	if !bytes.Equal(status(t, f.call("GET", path, owner, ""), 200).Body.Bytes(), original.Bytes()) {
+		t.Fatal("original changed")
+	}
+	// A failed second PUT must leave the previous avatar reachable.
+	failPreview := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".preview.jpg") {
+			w.WriteHeader(http.StatusForbidden)
+		}
+	}))
+	defer failPreview.Close()
+	t.Setenv("S3_ENDPOINT", failPreview.URL)
+	broken, err := photos.FromEnv()
+	must(t, err)
+	f.handler = httpapi.HandlerWithPhotos(f.db, false, netip.Addr{}, broken)
+	status(t, uploadTestAvatar(t, f, owner, "/me/avatar", original.Bytes()), 503)
+	f.handler = httpapi.HandlerWithPhotos(f.db, false, netip.Addr{}, storage)
+	status(t, f.call("GET", path+"?variant=preview", owner, ""), 200)
+	status(t, f.call("GET", path+"?variant=preview", nil, ""), 401)
+	status(t, f.call("DELETE", "/me/avatar", owner, ""), 200)
+	status(t, f.call("GET", path+"?variant=preview", owner, ""), 404)
+	_, err = f.db.Exec(f.ctx, "UPDATE gift_photo_objects SET created_at=now()-interval '2 hours'")
+	must(t, err)
+	_, err = (wishlists.Store{DB: f.db}).RemoveUnusedPhotos(f.ctx, storage.Delete)
+	must(t, err)
+	for _, key := range []string{id, photos.PreviewKey(id)} {
+		object, err := storage.Get(f.ctx, key)
+		if err == nil {
+			object.Body.Close()
+		}
+		if !errors.Is(err, photos.ErrNotFound) {
+			t.Fatalf("cleanup %q: %v", key, err)
+		}
+	}
 }

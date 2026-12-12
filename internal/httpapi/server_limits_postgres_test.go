@@ -239,3 +239,19 @@ func TestPostgresSantaCreationRateIsDurable(t *testing.T) {
 	must(t, err)
 	status(t, f.call("POST", "/santa/events", event.organizer, body), 201)
 }
+
+func TestPostgresPreviewConsumesStorageQuota(t *testing.T) {
+	f := setup(t)
+	owner := f.register(t, "PreviewQuota")
+	profile := decode[accounts.Profile](t, status(t, f.call("GET", "/me", owner, ""), 200))
+	// Leave exactly enough space for one full-size original.
+	_, err := f.db.Exec(f.ctx, `INSERT INTO gift_photo_objects(id,owner_id,size_bytes)
+		SELECT 'seed-'||i,$1,5242880 FROM generate_series(1,49) i`, profile.ID)
+	must(t, err)
+	p := photos.UploadObject{ID: photos.PreviewPrefix + platform.Token(), Size: 5 << 20, PreviewBytes: 100}
+	err = photos.TrackUploads(f.ctx, f.db, profile.ID, []photos.UploadObject{p})
+	var quota *problem.Error
+	if !errors.As(err, &quota) || quota.Status != 409 {
+		t.Fatalf("preview exceeded quota: %v", err)
+	}
+}
